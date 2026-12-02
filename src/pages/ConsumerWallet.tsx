@@ -164,7 +164,7 @@ export function ConsumerWallet() {
 
   const handleBoost = async (brand: string, boostAmount: number) => {
     setBoostingBrand(brand);
-    const ok = await convertBountyToBrandToken(brand, boostAmount);
+    const ok = await convertBountyToBrandToken(brand, Math.round(Number(boostAmount) || 0));
     setBoostingBrand(null);
     if (ok) {
       pushToast('success', 'Buying Power Multiplied (+25%)', 3500);

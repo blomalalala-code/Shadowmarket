@@ -4779,10 +4779,24 @@ export function MarketProvider({ children }: { children: ReactNode }) {
         };
       });
 
-    // Every wallet bucket derives from the single mutually-exclusive classifier.
+    // Realized bounties use the SAME strict delivered-order filter as the
+    // boost RPC: delivered only, excluding refunded/cancelled/disputed and
+    // open-dispute statuses. lockedInEscrow / frozenInDispute still derive
+    // from the shared classifier.
+    const BLOCKING_DISPUTE_STATUSES = ['open', 'pending', 'in_review', 'escalated', 'resolved_refunded'];
+    const isDeliveredOrder = (o: Order): boolean => {
+      const rec = o as unknown as Record<string, unknown>;
+      const status = String(o.status ?? rec.order_status ?? '').trim().toLowerCase();
+      const deliveryStatus = String(rec.delivery_status ?? '').trim().toLowerCase();
+      const isDelivered = rec.is_delivered === true || status === 'delivered' || deliveryStatus === 'delivered';
+      if (!isDelivered) return false;
+      if (['refunded', 'cancelled', 'disputed'].includes(status)) return false;
+      const disputeStatus = String(o.disputeStatus ?? rec.dispute_status ?? 'none').trim().toLowerCase();
+      return !BLOCKING_DISPUTE_STATUSES.includes(disputeStatus);
+    };
     const realizedBounties = state.orders.reduce((sum, o) => {
-      if (classifyOrderEscrow(o, state.disputes) === 'realized') return sum + orderEscrowBounty(o);
-      return sum;
+      if (!isDeliveredOrder(o)) return sum;
+      return sum + orderEscrowBounty(o);
     }, 0);
 
     const lockedInEscrow = state.orders.reduce((sum, o) => {
@@ -4795,13 +4809,12 @@ export function MarketProvider({ children }: { children: ReactNode }) {
       return sum;
     }, 0);
 
-    // Boost totals come ONLY from brand_tokens.principal_boosted — never from
-    // wallet_transactions boost rows (they double-count) and never from
-    // available_credit / total_credit_minted.
-    const totalPrincipalBoosted = state.brandTokens.reduce(
-      (sum, bt) => sum + Number(bt.principalBoosted ?? 0),
-      0,
-    );
+    // Boost totals come ONLY from token_boost ledger rows in
+    // wallet_transactions, so a brand-new RPC boost reduces the available
+    // balance immediately (brand_tokens.principal_boosted is derived data).
+    const totalPrincipalBoosted = state.walletTxns
+      .filter((t) => String(t.txType ?? '').toLowerCase() === 'token_boost')
+      .reduce((sum, t) => sum + Number(t.cashAmount ?? 0), 0);
 
     const totalUpiPayouts = state.walletTxns
       .filter((t) => t.txType === 'upi_withdrawal')
@@ -5422,7 +5435,12 @@ export function MarketProvider({ children }: { children: ReactNode }) {
           return false;
         }
 
-        await refreshBrandTokensAndWalletTxns();
+        // Reload ALL THREE tables so the new token_boost row and refreshed
+        // token/credit state hit the wallet instantly — no browser refresh.
+        await Promise.all([
+          refreshBrandTokensAndWalletTxns(),
+          refreshDbOrders(),
+        ]);
         pushToast('success', `₹${principal.toLocaleString('en-IN')} bounty boosted to ₹${mintedCredit.toLocaleString('en-IN')} ${normalized} store credit (+25%).`);
         return true;
       } catch (e) {
