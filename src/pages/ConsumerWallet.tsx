@@ -23,6 +23,22 @@ import type { Order, WalletTransaction, BrandCredit } from '../types';
 
 type LedgerFilter = 'All' | 'Money In' | 'Money Out' | 'Bounties & Refunds';
 
+// Mirrors the delivered-order filter the boost RPC enforces server-side:
+// delivered orders count toward convertible bounty; refunded, cancelled,
+// disputed and open-dispute orders never do.
+const BLOCKING_DISPUTE_STATUSES = ['open', 'pending', 'in_review', 'escalated', 'resolved_refunded'];
+const isBoostEligibleOrder = (o: Order): boolean => {
+  const rec = o as unknown as Record<string, unknown>;
+  const status = String(o.status ?? rec.order_status ?? '').trim().toLowerCase();
+  const deliveryStatus = String(rec.delivery_status ?? '').trim().toLowerCase();
+  const isDelivered = rec.is_delivered === true || (rec as { isDelivered?: unknown }).isDelivered === true ||
+    status === 'delivered' || deliveryStatus === 'delivered';
+  if (!isDelivered) return false;
+  if (['refunded', 'cancelled', 'disputed'].includes(status)) return false;
+  const disputeStatus = String(o.disputeStatus ?? rec.dispute_status ?? 'none').trim().toLowerCase();
+  return !BLOCKING_DISPUTE_STATUSES.includes(disputeStatus);
+};
+
 export function ConsumerWallet() {
   const {
     orders,
@@ -107,12 +123,12 @@ export function ConsumerWallet() {
     });
   };
 
-  // Per-brand token boost candidates: realized (delivered/released) bounty
-  // earnings merged with held credit, via the shared classifier.
+  // Per-brand token boost candidates: bounty earnings from delivered orders
+  // only, using the same strict delivered-order filter as the boost RPC.
   const totalBrandEarned = (() => {
     const byBrand = new Map<string, number>();
     for (const o of orders) {
-      if (classifyOrderEscrow(o) !== 'realized') continue;
+      if (!isBoostEligibleOrder(o)) continue;
       const brand = normalizeBrand(o.brandName);
       byBrand.set(brand, (byBrand.get(brand) ?? 0) + orderEscrowBounty(o));
     }
@@ -337,7 +353,7 @@ export function ConsumerWallet() {
                     })()}
                     <button
                       type="button"
-                      disabled={boostingBrand === row.brand}
+                      disabled={boostingBrand === row.brand || row.availableToBoost <= 0}
                       onClick={() => void handleBoost(row.brand, row.availableToBoost)}
                       className="cta-royal mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition-all hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                     >
