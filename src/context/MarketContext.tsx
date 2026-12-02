@@ -5412,35 +5412,14 @@ export function MarketProvider({ children }: { children: ReactNode }) {
         if (principal <= 0) return false;
         const mintedCredit = Math.round(principal * 1.25);
         const normalized = normalizeBrand(brandName);
-        const existing = state.brandTokens.find((t) => normalizeBrand(t.brandName) === normalized);
-        const { error: upsertError } = await supabase.from('brand_tokens').upsert({
-          consumer_email: buyerKey,
-          user_id: buyerKey,
-          brand_name: normalized,
-          principal_boosted: (existing?.principalBoosted ?? 0) + principal,
-          bonus_earned: (existing?.bonusEarned ?? 0) + (mintedCredit - principal),
-          total_credit_minted: (existing?.totalCreditMinted ?? 0) + mintedCredit,
-          credit_spent: existing?.creditSpent ?? 0,
-          available_credit: (existing?.availableCredit ?? 0) + mintedCredit,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'consumer_email,brand_name' });
 
-        if (upsertError) {
-          pushToast('error', `Boost failed: ${upsertError.message}`);
-          return;
-        }
-
-        const { error: txError } = await supabase.from('wallet_transactions').insert({
-          consumer_email: buyerKey,
-          user_id: buyerKey,
-          tx_type: 'token_boost',
-          brand_name: normalized,
-          cash_amount: principal,
-          bonus_amount: mintedCredit - principal,
-          credit_amount: mintedCredit,
+        const { error: rpcError } = await supabase.rpc('boost_bounty_to_brand_tokens', {
+          p_brand_name: normalized,
+          p_amount: principal,
         });
-        if (txError) {
-          console.error('token_boost ledger error:', txError);
+        if (rpcError) {
+          pushToast('error', `Boost failed: ${rpcError.message}`);
+          return false;
         }
 
         await refreshBrandTokensAndWalletTxns();
