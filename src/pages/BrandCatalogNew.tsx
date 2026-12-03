@@ -36,7 +36,7 @@ const BOUNTY_PRESETS = [5, 10, 15, 25, 35];
 type WizardStep = 1 | 2 | 3 | 4;
 
 export function BrandCatalogNew() {
-  const { addProduct, brandProfile } = useMarket();
+  const { addProduct, brandProfile, authProfile } = useMarket();
 
   const [step, setStep] = useState<WizardStep>(1);
   const [publishError, setPublishError] = useState<string | null>(null);
@@ -45,6 +45,7 @@ export function BrandCatalogNew() {
   const [teaser, setTeaser] = useState('');
   const [category, setCategory] = useState(CATEGORIES[0]);
   const [subcategory, setSubcategory] = useState('');
+  const [itemBrand, setItemBrand] = useState('');
   const [images, setImages] = useState<string[]>([]);
   const [imageUrl, setImageUrl] = useState('');
   const [primaryIndex, setPrimaryIndex] = useState(0);
@@ -159,8 +160,16 @@ export function BrandCatalogNew() {
     setIsPublishing(true);
     const colorHexMap: Record<string, string> = {};
     colors.forEach((c) => (colorHexMap[c.name] = c.hex));
+    // Authorized stores sell other brands' goods: the item brand is whatever
+    // they list (e.g. Nike), while store credit stays tied to their storefront
+    // name via the profile's store_name — boosting works across the catalog.
+    const sellerRec = authProfile as unknown as Record<string, unknown> | null;
+    const storeName = String(sellerRec?.store_name ?? '') || brandProfile.displayName || brandProfile.legalCorporateName || 'NOIR ATELIER';
+    const isAuthorizedStore = String(sellerRec?.seller_type ?? '') === 'authorized_store';
     const { error } = await addProduct({
-      brandName: brandProfile.displayName || brandProfile.legalCorporateName || 'NOIR ATELIER',
+      brandName: isAuthorizedStore && itemBrand.trim()
+        ? itemBrand.trim()
+        : storeName,
       title: title.trim(),
       teaser: teaser.trim(),
       subcategory: subcategory.trim(),
@@ -297,6 +306,22 @@ export function BrandCatalogNew() {
                       className="w-full rounded-xl border border-[#1F1F24] bg-[#060608] px-4 py-2.5 text-sm text-white outline-none transition-all focus:border-[#00E676]"
                     />
                   </div>
+                  {String((authProfile as unknown as Record<string, unknown> | null)?.seller_type ?? '') === 'authorized_store' && (
+                    <div className="col-span-2">
+                      <label className="mb-2 block text-xs font-medium uppercase tracking-wide text-platinum">
+                        Item Brand (e.g. Nike, Adidas)
+                      </label>
+                      <input
+                        value={itemBrand}
+                        onChange={(e) => setItemBrand(e.target.value)}
+                        placeholder="Brand of the item you're reselling"
+                        className="w-full rounded-xl border border-[#1F1F24] bg-[#060608] px-4 py-2.5 text-sm text-white outline-none transition-all focus:border-[#00E676]"
+                      />
+                      <p className="mt-1.5 text-[10px] leading-relaxed text-platinum/70">
+                        Your store credit program is issued under your storefront name, so all 1.25x boosts apply across your entire catalog regardless of item brand.
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 {/* Image gallery */}
