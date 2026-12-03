@@ -19,8 +19,12 @@ import {
   Trash2,
   Target,
   Sparkles,
+  Store,
+  Clock,
 } from 'lucide-react';
 import { useMarket, normalizeBrand } from '../context/MarketContext';
+import { validateAwb } from '../utils/courierTracking';
+import { supabase } from '../lib/supabase';
 import { BrandLayout } from '../components/BrandLayout';
 import { EmptyState } from '../components/EmptyState';
 import { Modal } from '../components/Modal';
@@ -41,6 +45,7 @@ export function BrandDashboard() {
     session,
     brandTokenSettings,
     toggleBrandTokens,
+    pushToast,
   } = useMarket();
   const activeBrandName = String(authProfile?.display_name || session.email || 'NOIR ATELIER');
   const tokensEnabled = brandTokenSettings[normalizeBrand(activeBrandName)]?.tokens_enabled ?? true;
@@ -53,6 +58,89 @@ export function BrandDashboard() {
   } | null>(null);
   const [pitchReach, setPitchReach] = useState(25);
   const [pitchExtraBounty, setPitchExtraBounty] = useState(0);
+
+  // 2-track seller verification state (persisted on profiles)
+  type SellerProfile = {
+    seller_type: string | null;
+    store_name: string | null;
+    gstin: string | null;
+    brand_website: string | null;
+    social_handle: string | null;
+    store_address: string | null;
+    auth_proof_note: string | null;
+    verification_status: string | null;
+    is_verified_brand: boolean | null;
+  };
+  const emptySeller: SellerProfile = {
+    seller_type: null, store_name: null, gstin: null, brand_website: null,
+    social_handle: null, store_address: null, auth_proof_note: null,
+    verification_status: null, is_verified_brand: false,
+  };
+  const rec = authProfile as unknown as Record<string, unknown> | null;
+  const seller = rec ? { ...emptySeller, ...(Object.fromEntries(
+    (['seller_type','store_name','gstin','brand_website','social_handle','store_address','auth_proof_note','verification_status','is_verified_brand'] as const)
+      .map((k) => [k, rec[k] ?? emptySeller[k as keyof SellerProfile]]),
+  ) as unknown as SellerProfile) } : emptySeller;
+  const isVerifiedBrand = seller.is_verified_brand === true;
+  const verificationStatus = String(seller.verification_status ?? 'unverified');
+  const isUnderReview = verificationStatus === 'under_review';
+
+  const [vForm, setVForm] = useState<{
+    sellerType: 'brand_owner' | 'authorized_store';
+    storeName: string;
+    gstin: string;
+    website: string;
+    socialHandle: string;
+    storeAddress: string;
+    authProof: string;
+  }>({
+    sellerType: (seller.seller_type === 'authorized_store' ? 'authorized_store' : 'brand_owner') as 'brand_owner' | 'authorized_store',
+    storeName: seller.store_name ?? '',
+    gstin: seller.gstin ?? '',
+    website: seller.brand_website ?? '',
+    socialHandle: seller.social_handle ?? '',
+    storeAddress: seller.store_address ?? '',
+    authProof: seller.auth_proof_note ?? '',
+  });
+  const [vSaving, setVSaving] = useState(false);
+  const GSTIN_RE = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/i;
+
+  const gstinValid = GSTIN_RE.test(vForm.gstin.trim());
+  const brandOwnerValid =
+    vForm.storeName.trim().length > 1 && gstinValid &&
+    /^https?:\/\//i.test(vForm.website.trim()) &&
+    vForm.socialHandle.trim().length > 1;
+  const authorizedStoreValid =
+    vForm.storeName.trim().length > 1 && gstinValid &&
+    vForm.storeAddress.trim().length > 5 &&
+    vForm.authProof.trim().length > 5;
+  const vFormValid = vForm.sellerType === 'brand_owner' ? brandOwnerValid : authorizedStoreValid;
+
+  const submitVerification = async () => {
+    if (!vFormValid || vSaving) return;
+    setVSaving(true);
+    const payload = {
+      seller_type: vForm.sellerType,
+      store_name: vForm.storeName.trim(),
+      gstin: vForm.gstin.trim().toUpperCase(),
+      brand_website: vForm.website.trim() || null,
+      social_handle: vForm.socialHandle.trim() || null,
+      store_address: vForm.storeAddress.trim() || null,
+      auth_proof_note: vForm.authProof.trim() || null,
+      verification_status: 'under_review',
+      updated_at: new Date().toISOString(),
+    };
+    // Column-restricted update on the signed-in seller's own profile row.
+    const { error } = await supabase.from('profiles').update(payload).eq('id', authProfile?.id ?? '');
+    if (error) {
+      pushToast('error', `Could not submit verification: ${error.message}`);
+      setVSaving(false);
+      return;
+    }
+    pushToast('success', 'Verification submitted — our team reviews new sellers within 24 hours.');
+    setVSaving(false);
+    window.location.reload();
+  };
 
   const handleVerify = () => {
     setModalOpen(true);
@@ -292,6 +380,165 @@ export function BrandDashboard() {
           Real-time automated sales tracking across your inventory ledger.
         </p>
       </div>
+
+      {/* 2-Track Seller Verification Gate */}
+      {!isVerifiedBrand && (
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3 }}
+          className="mb-8 overflow-hidden rounded-2xl border border-[#FFB300]/30 bg-[#111114]"
+        >
+          <div className="flex items-center gap-3 border-b border-[#FFB300]/20 bg-[#FFB300]/[0.06] px-5 py-4">
+            <Store size={16} className="text-[#FFB300]" />
+            <p className="text-sm font-bold text-white">Seller Verification Required</p>
+          </div>
+          <div className="p-5">
+            {isUnderReview ? (
+              <div className="flex items-start gap-3 rounded-xl border border-amber-400/30 bg-amber-400/[0.07] p-4">
+                <Clock size={16} className="mt-0.5 shrink-0 text-amber-400" />
+                <div>
+                  <p className="text-xs font-bold text-amber-300">Verification Under Review</p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-platinum">
+                    Your listings stay hidden from buyers until Superadmin approves your seller verification.
+                    You'll get a notification the moment you're approved.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <>
+                <p className="mb-4 text-xs leading-relaxed text-platinum">
+                  Choose your seller type and complete verification to publish listings. All 1.25x store
+                  credit is issued under your storefront name.
+                </p>
+                <div className="mb-4 grid gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setVForm((f) => ({ ...f, sellerType: 'brand_owner' }))}
+                    className={`rounded-xl border p-4 text-left transition-all ${
+                      vForm.sellerType === 'brand_owner'
+                        ? 'border-[#00E676]/50 bg-[#00E676]/[0.07]'
+                        : 'border-[#1F1F24] bg-[#060608] hover:border-[#2A2A2E]'
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-white">D2C / Brand Owner</p>
+                    <p className="mt-1 text-[10px] leading-relaxed text-platinum">
+                      You own the brand. Requires brand website + official social handle.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setVForm((f) => ({ ...f, sellerType: 'authorized_store' }))}
+                    className={`rounded-xl border p-4 text-left transition-all ${
+                      vForm.sellerType === 'authorized_store'
+                        ? 'border-[#00E676]/50 bg-[#00E676]/[0.07]'
+                        : 'border-[#1F1F24] bg-[#060608] hover:border-[#2A2A2E]'
+                    }`}
+                  >
+                    <p className="text-xs font-bold text-white">Authorized Local Store / Reseller</p>
+                    <p className="mt-1 text-[10px] leading-relaxed text-platinum">
+                      You resell branded goods. Requires storefront address + brand authorization letter.
+                    </p>
+                  </button>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-platinum">
+                      {vForm.sellerType === 'brand_owner' ? 'Brand / Store Name' : 'Storefront Name'}
+                    </label>
+                    <input
+                      value={vForm.storeName}
+                      onChange={(e) => setVForm((f) => ({ ...f, storeName: e.target.value }))}
+                      placeholder={vForm.sellerType === 'brand_owner' ? 'e.g. Noir Atelier Pvt Ltd' : 'e.g. Supreme Footwear Mart'}
+                      className="w-full rounded-xl border border-[#1F1F24] bg-[#060608] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#00E676]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-platinum">GSTIN (15 chars)</label>
+                    <input
+                      value={vForm.gstin}
+                      onChange={(e) => setVForm((f) => ({ ...f, gstin: e.target.value.toUpperCase() }))}
+                      placeholder="27AAPFU0939F1ZV"
+                      maxLength={15}
+                      className={`w-full rounded-xl border bg-[#060608] px-3.5 py-2.5 text-sm text-white outline-none ${
+                        vForm.gstin && !gstinValid ? 'border-[#FF3B3B]/60' : 'border-[#1F1F24] focus:border-[#00E676]'
+                      }`}
+                    />
+                    <a
+                      href="https://services.gst.gov.in/services/searchtp"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-1 inline-block text-[10px] text-sky-400 hover:underline"
+                    >
+                      Verify on GST Portal ↗
+                    </a>
+                  </div>
+                  {vForm.sellerType === 'brand_owner' ? (
+                    <>
+                      <div>
+                        <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-platinum">Official Website URL</label>
+                        <input
+                          value={vForm.website}
+                          onChange={(e) => setVForm((f) => ({ ...f, website: e.target.value }))}
+                          placeholder="https://yourbrand.com"
+                          className="w-full rounded-xl border border-[#1F1F24] bg-[#060608] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#00E676]"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-platinum">Official Social Handle</label>
+                        <input
+                          value={vForm.socialHandle}
+                          onChange={(e) => setVForm((f) => ({ ...f, socialHandle: e.target.value }))}
+                          placeholder="@yourbrand on Instagram / X"
+                          className="w-full rounded-xl border border-[#1F1F24] bg-[#060608] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#00E676]"
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-platinum">Physical Store Address / City</label>
+                        <input
+                          value={vForm.storeAddress}
+                          onChange={(e) => setVForm((f) => ({ ...f, storeAddress: e.target.value }))}
+                          placeholder="Shop 12, Linking Rd, Mumbai"
+                          className="w-full rounded-xl border border-[#1F1F24] bg-[#060608] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#00E676]"
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-platinum">
+                          Distributor B2B Invoice / Brand Authorization Letter (LOA)
+                        </label>
+                        <textarea
+                          value={vForm.authProof}
+                          onChange={(e) => setVForm((f) => ({ ...f, authProof: e.target.value }))}
+                          placeholder="Invoice number, distributor name, or a link to your authorization letter"
+                          rows={2}
+                          className="w-full rounded-xl border border-[#1F1F24] bg-[#060608] px-3.5 py-2.5 text-sm text-white outline-none focus:border-[#00E676]"
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => void submitVerification()}
+                  disabled={!vFormValid || vSaving}
+                  className="cta-vibrant mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-bold transition-all disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {vSaving ? <Loader2 size={15} className="animate-spin" /> : <ShieldCheck size={15} />}
+                  Submit for Verification
+                </button>
+                <p className="mt-2 text-center text-[10px] text-platinum/70">
+                  After submitting, your listings stay hidden from buyers until Superadmin approves.
+                </p>
+              </>
+            )}
+          </div>
+        </motion.div>
+      )}
 
       {/* Merchant Trust Banner — vibrant emerald-to-indigo gradient */}
       <motion.div

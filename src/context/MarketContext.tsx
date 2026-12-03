@@ -2551,7 +2551,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
       }
       const trackingUrl = getTrackingUrl(String(courier), trimmedTracking);
       const nowIso = new Date().toISOString();
-      const { error } = await supabase.from('orders').update({
+      let updateError = (await supabase.from('orders').update({
         courier,
         tracking_number: trimmedTracking,
         tracking_url: trackingUrl,
@@ -2561,7 +2561,22 @@ export function MarketProvider({ children }: { children: ReactNode }) {
         order_status: 'shipped',
         is_shipped: true,
         shipped_at: nowIso,
-      }).eq('id', orderId);
+      }).eq('id', orderId)).error;
+      // Older databases without the tracking_url column: retry without it —
+      // the URL is rebuilt from courier + AWB at render time either way.
+      if (updateError && /tracking_url/i.test(updateError.message)) {
+        updateError = (await supabase.from('orders').update({
+          courier,
+          tracking_number: trimmedTracking,
+          tracking_status: 'shipped',
+          delivery_status: 'shipped',
+          status: 'shipped',
+          order_status: 'shipped',
+          is_shipped: true,
+          shipped_at: nowIso,
+        }).eq('id', orderId)).error;
+      }
+      const error = updateError;
       if (error) {
         alert('Ship update failed: ' + error.message);
         return;

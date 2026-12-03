@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   BarChart3,
@@ -21,6 +21,7 @@ import {
   Boxes,
 } from 'lucide-react';
 import { useMarket, classifyOrderEscrow, orderEscrowBounty, normalizeBrand } from '../context/MarketContext';
+import { TrackingActions } from '../components/TrackingActions';
 import { supabase } from '../lib/supabase';
 import { AdminLayout } from '../components/AdminLayout';
 import { DisputeChatModal } from '../components/DisputeChatModal';
@@ -56,6 +57,57 @@ export function AdminPortal() {
   const [chatOrder, setChatOrder] = useState<Order | null>(null);
   const [adminNotes, setAdminNotes] = useState('');
   const [brandStatusOverrides, setBrandStatusOverrides] = useState<Record<string, BrandStatus>>({});
+
+  // Seller & Brand Verifications queue — seller profiles submitted for review.
+  type SellerVerificationRow = {
+    id: string;
+    email: string | null;
+    display_name: string | null;
+    seller_type: string | null;
+    store_name: string | null;
+    gstin: string | null;
+    brand_website: string | null;
+    social_handle: string | null;
+    store_address: string | null;
+    auth_proof_note: string | null;
+    verification_status: string | null;
+  };
+  const [sellerQueue, setSellerQueue] = useState<SellerVerificationRow[]>([]);
+  const [sellerBusy, setSellerBusy] = useState<string | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('id,email,display_name,seller_type,store_name,gstin,brand_website,social_handle,store_address,auth_proof_note,verification_status')
+        .eq('verification_status', 'under_review');
+      if (error) {
+        console.error('seller verification fetch error:', error);
+        return;
+      }
+      setSellerQueue((data ?? []) as SellerVerificationRow[]);
+    })();
+  }, []);
+
+  const decideSellerVerification = async (row: SellerVerificationRow, approved: boolean) => {
+    setSellerBusy(row.id);
+    const { error } = await supabase.from('profiles').update({
+      is_verified_brand: approved,
+      verification_status: approved ? 'verified' : 'rejected',
+      updated_at: new Date().toISOString(),
+    }).eq('id', row.id);
+    if (error) {
+      pushToast('error', `Verification decision failed: ${error.message}`);
+      setSellerBusy(null);
+      return;
+    }
+    setSellerQueue((q) => q.filter((r) => r.id !== row.id));
+    setSellerBusy(null);
+    await refreshAllMarketData();
+    pushToast('success', approved
+      ? `${row.store_name ?? row.display_name ?? 'Seller'} approved — listings are now live.`
+      : `${row.store_name ?? row.display_name ?? 'Seller'} rejected — listings stay hidden.`);
+  };
 
   // Every metric below is derived strictly from live Supabase rows
   // (db_orders / orders / disputes) via the single escrow classifier.
@@ -483,6 +535,7 @@ export function AdminPortal() {
                         <span className="rounded-md border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-amber-400">Status: {order.disputeStatus.replace(/_/g, ' ')}</span>
                       </div>
                       <div className="mt-3 flex flex-wrap gap-2">
+                        <TrackingActions order={order} />
                         <button
                           onClick={() => { setInspectorOrder(order); setAdminNotes(order.adminNotes ?? ''); }}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3.5 py-2 text-xs font-semibold text-amber-400 transition-all hover:bg-amber-400/20"
@@ -580,6 +633,83 @@ export function AdminPortal() {
             exit={{ opacity: 0, y: -8 }}
             className="space-y-8"
           >
+            {/* Seller & Brand Verifications queue */}
+            <div className="space-y-4">
+              <h2 className="text-sm font-semibold uppercase tracking-wide text-platinum">Seller &amp; Brand Verifications</h2>
+              {sellerQueue.length === 0 ? (
+                <div className="rounded-2xl border border-[#1F1F24] bg-[#111114] p-6 text-center">
+                  <ShieldCheck size={24} className="mx-auto mb-2 text-platinum/50" />
+                  <p className="text-sm font-semibold text-white">No sellers awaiting verification.</p>
+                  <p className="mt-1 text-xs text-platinum">New seller submissions will appear here for approval.</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {sellerQueue.map((row) => (
+                    <div key={row.id} className="rounded-2xl border border-[#FFB300]/25 bg-[#111114] p-5">
+                      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                              row.seller_type === 'authorized_store'
+                                ? 'border-sky-400/30 bg-sky-400/10 text-sky-300'
+                                : 'border-[#00E676]/30 bg-[#00E676]/10 text-[#00E676]'
+                            }`}>
+                              {row.seller_type === 'authorized_store' ? 'Authorized Store' : 'Official Brand'}
+                            </span>
+                            <h3 className="text-sm font-semibold text-white">{row.store_name ?? row.display_name ?? 'Unnamed Store'}</h3>
+                          </div>
+                          <div className="mt-2 grid gap-1.5 text-[11px] text-platinum sm:grid-cols-2">
+                            <p><span className="text-platinum/60">GSTIN:</span> <span className="font-mono text-white">{row.gstin ?? '—'}</span></p>
+                            {row.seller_type === 'authorized_store' ? (
+                              <p><span className="text-platinum/60">Store Address:</span> {row.store_address ?? '—'}</p>
+                            ) : (
+                              <p><span className="text-platinum/60">Website:</span> {row.brand_website ?? '—'}</p>
+                            )}
+                            {row.brand_website && row.seller_type === 'authorized_store' && (
+                              <p><span className="text-platinum/60">Website:</span> {row.brand_website}</p>
+                            )}
+                            {row.social_handle && (
+                              <p><span className="text-platinum/60">Social:</span> {row.social_handle}</p>
+                            )}
+                            {row.auth_proof_note && (
+                              <p className="sm:col-span-2"><span className="text-platinum/60">Authorization:</span> {row.auth_proof_note}</p>
+                            )}
+                            <p><span className="text-platinum/60">Contact:</span> {row.email ?? '—'}</p>
+                          </div>
+                          <a
+                            href="https://services.gst.gov.in/services/searchtp"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="mt-2 inline-block text-[10px] font-semibold text-sky-400 hover:underline"
+                          >
+                            Verify on GST Portal ↗
+                          </a>
+                        </div>
+                        <div className="flex shrink-0 gap-2">
+                          <button
+                            onClick={() => void decideSellerVerification(row, true)}
+                            disabled={sellerBusy === row.id}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#00E676]/40 bg-[#00E676]/10 px-3.5 py-2 text-xs font-semibold text-[#00E676] transition-all hover:bg-[#00E676]/20 disabled:opacity-50"
+                          >
+                            <CheckCircle2 size={13} />
+                            Approve
+                          </button>
+                          <button
+                            onClick={() => void decideSellerVerification(row, false)}
+                            disabled={sellerBusy === row.id}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-[#FF3B3B]/40 bg-[#FF3B3B]/10 px-3.5 py-2 text-xs font-semibold text-[#FF3B3B] transition-all hover:bg-[#FF3B3B]/20 disabled:opacity-50"
+                          >
+                            <ShieldX size={13} />
+                            Reject
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Brands Overview */}
             <div className="space-y-4">
               <h2 className="text-sm font-semibold uppercase tracking-wide text-platinum">Brands Overview</h2>
