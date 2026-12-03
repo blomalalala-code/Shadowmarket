@@ -48,6 +48,7 @@ import type {
   DisputeStatus,
 } from '../types';
 import { isDisputeResolved } from '../types';
+import { validateAwb, getTrackingUrl } from '../utils/courierTracking';
 import type {
   DbOrder,
   DailyAnalytics,
@@ -414,6 +415,7 @@ function dbOrderToOrder(db: DbOrder, products: Product[], dispute?: DisputeRow):
     image: productImage,
     trackingStatus,
     trackingNumber: db.trackingNumber ?? '',
+    trackingUrl: ((db as unknown as Record<string, unknown>).tracking_url as string | null) ?? null,
     courier: (db.courier as Order['courier']) ?? undefined,
     resolutionNote: db.resolutionNote ?? (dispute?.resolution ?? undefined),
     resolution_note: db.resolutionNote ?? dispute?.resolution ?? null,
@@ -2543,10 +2545,16 @@ export function MarketProvider({ children }: { children: ReactNode }) {
         pushToast('error', 'Enter a tracking number before marking the order shipped.');
         return;
       }
+      if (!validateAwb(String(courier), trimmedTracking)) {
+        pushToast('error', `Invalid ${String(courier)} tracking ID "${trimmedTracking}" — check the AWB format with your courier and try again.`);
+        return;
+      }
+      const trackingUrl = getTrackingUrl(String(courier), trimmedTracking);
       const nowIso = new Date().toISOString();
       const { error } = await supabase.from('orders').update({
         courier,
         tracking_number: trimmedTracking,
+        tracking_url: trackingUrl,
         tracking_status: 'shipped',
         delivery_status: 'shipped',
         status: 'shipped',
@@ -2567,6 +2575,7 @@ export function MarketProvider({ children }: { children: ReactNode }) {
                 ...o,
                 courier,
                 trackingNumber: trimmedTracking,
+                trackingUrl: trackingUrl,
                 trackingStatus: 'Dispatched',
               }
             : o,

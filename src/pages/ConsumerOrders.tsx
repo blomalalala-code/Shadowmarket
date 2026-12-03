@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useMarket } from '../context/MarketContext';
 import { ConsumerLayout } from '../components/ConsumerLayout';
+import { TrackingActions } from '../components/TrackingActions';
 import { EmptyState } from '../components/EmptyState';
 import { DisputeChatModal } from '../components/DisputeChatModal';
 import { ReviewModal } from '../components/ReviewModal';
@@ -548,9 +549,13 @@ export function ConsumerOrders() {
                       </div>
                     )}
 
-                    <p className="mt-2 font-mono text-[10px] text-platinum/60">
-                      Tracking: {order.trackingNumber || '—'}
-                    </p>
+                    {order.trackingNumber ? (
+                      <TrackingActions order={order} />
+                    ) : (
+                      <p className="mt-2 font-mono text-[10px] text-platinum/60">
+                        Tracking: —
+                      </p>
+                    )}
 
                     {/* 3-step progress tracker */}
                     {(() => {

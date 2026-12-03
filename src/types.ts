@@ -359,6 +359,7 @@ export type Order = {
   image: string;
   trackingStatus: TrackingStatus;
   trackingNumber: string;
+  trackingUrl?: string | null;
   courier?: Courier;
   carrier?: string;
   estimatedDelivery?: number;
